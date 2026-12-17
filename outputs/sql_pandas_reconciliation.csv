@@ -1,0 +1,7 @@
+check,rows,match
+q02_pandas,7,True
+q03_pandas,8,True
+q05_pandas,1,True
+q07_pandas,24,True
+q08_pandas,2388,True
+q07_duckdb,24,True
