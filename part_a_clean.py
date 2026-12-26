@@ -793,7 +793,7 @@ if os.path.exists(clean_log_path):
     except (json.JSONDecodeError, OSError):
         previous_log = {}
 
-previous_hash = previous_log.get("sha256_run1")
+previous_hash = (\n    previous_log.get("sha256_run1")\n    if previous_log.get("sha256_algorithm") == "multi_file_v1"\n    else None\n)
 
 if previous_hash:
     # Keep the first run fixed and compare every later complete run against it.
@@ -843,7 +843,7 @@ clean_log = {
     "rejected_tickets": int(len(rejected_tickets_df)),
     "rejected_usage_rows": int(len(rejected_usage_df)),
 
-    "sha256_run1": sha256_run1,
+    "sha256_algorithm": "multi_file_v1",\n    "sha256_run1": sha256_run1,
     "sha256_run2": sha256_run2,
     "sha256_match": sha256_match
 }
