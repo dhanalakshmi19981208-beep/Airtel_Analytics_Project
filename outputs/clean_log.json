@@ -12,6 +12,8 @@
     "usage_rows_out": 14328,
     "rejected_tickets": 14,
     "rejected_usage_rows": 72,
-    "sha256_run1": "a4a13c13cd017e4968a19c0c1086bffc2bb82a583cc10e3f22e98813d9784e57",
-    "sha256_run2": "a4a13c13cd017e4968a19c0c1086bffc2bb82a583cc10e3f22e98813d9784e57"
+    "sha256_algorithm": "multi_file_v2",
+    "sha256_run1": "6eec4babeb81fa0f16e3156de64cc48450ef95a57dae5177874dd8b709c87ec2",
+    "sha256_run2": "6eec4babeb81fa0f16e3156de64cc48450ef95a57dae5177874dd8b709c87ec2",
+    "sha256_match": true
 }
