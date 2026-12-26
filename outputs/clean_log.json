@@ -11,5 +11,7 @@
     "tickets_out": 3568,
     "usage_rows_out": 14328,
     "rejected_tickets": 14,
-    "rejected_usage_rows": 72
+    "rejected_usage_rows": 72,
+    "sha256_run1": "a4a13c13cd017e4968a19c0c1086bffc2bb82a583cc10e3f22e98813d9784e57",
+    "sha256_run2": "a4a13c13cd017e4968a19c0c1086bffc2bb82a583cc10e3f22e98813d9784e57"
 }

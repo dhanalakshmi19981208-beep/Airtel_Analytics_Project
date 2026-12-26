@@ -1,47 +1,63 @@
 
 import pandas as pd
 import os
+import json
+import random
+import hashlib
 
-# Read raw subscribers data
+from mock_api import MockTicketAPI
+from part_a_ingest import fetch_all
+
+
+# ============================================================
+# STEP 1: READ RAW DATA AND CREATE AUDIT REPORT
+# ============================================================
+
+os.makedirs("outputs", exist_ok=True)
+os.makedirs("data/clean", exist_ok=True)
+
 df = pd.read_csv(
     "data/raw_subscribers.csv",
     dtype=str,
     keep_default_na=False
 )
-# Display all column names
-print("\nAvailable column names:")
+
+print("\nAvailable columns:")
 print(df.columns.tolist())
 
-# Function to identify missing values
+
 def is_missing(value):
     return str(value).strip() in ["", "NA", "null", "None"]
 
 
-# Create output folder
-os.makedirs("outputs", exist_ok=True)
-
-# Remove exact duplicate rows temporarily
-df_without_exact_duplicates = df.drop_duplicates()
-
-# Read plans data
 plans = pd.read_csv(
     "data/plans.csv",
     dtype=str,
     keep_default_na=False
 )
 
-# Identify numeric columns
-tenure = pd.to_numeric(df["tenure_months"], errors="coerce")
-charges = pd.to_numeric(df["monthly_charges_inr"], errors="coerce")
-total_billed = pd.to_numeric(df["total_billed_inr"], errors="coerce")
+df_without_exact_duplicates = df.drop_duplicates()
 
-# Missing value counts
+tenure = pd.to_numeric(
+    df["tenure_months"],
+    errors="coerce"
+)
+
+charges = pd.to_numeric(
+    df["monthly_charges_inr"],
+    errors="coerce"
+)
+
+total_billed = pd.to_numeric(
+    df["total_billed_inr"],
+    errors="coerce"
+)
+
 missing_tenure = df["tenure_months"].apply(is_missing).sum()
 missing_charges = df["monthly_charges_inr"].apply(is_missing).sum()
 missing_support = df["support_calls_30d"].apply(is_missing).sum()
-missing_plan = df["plan_id"].apply(is_missing).sum()
+missing_plan_count = df["plan_id"].apply(is_missing).sum()
 
-# Valid rows for billing comparison
 valid_billing = (
     tenure.between(1, 72)
     & (charges > 0)
@@ -52,24 +68,23 @@ billing_mismatch = (
     (total_billed != tenure * charges)
     & valid_billing
 ).sum()
-# Readable signup dates
+
 signup_dates = pd.to_datetime(
     df["signup_date"],
     errors="coerce"
 )
 
-# Non-empty plan IDs
 non_empty_plans = df.loc[
-    ~df["plan_id"].apply(is_missing), "plan_id"
+    ~df["plan_id"].apply(is_missing),
+    "plan_id"
 ]
 
-# Plans available in plans.csv
-valid_plan_ids = set(plans["plan_id"])
+valid_plan_ids = set(plans["plan_id"].str.strip())
 
-# Unknown plan IDs
-unknown_plans = (~non_empty_plans.isin(valid_plan_ids)).sum()
+unknown_plans = (
+    ~non_empty_plans.str.strip().isin(valid_plan_ids)
+).sum()
 
-# Prepare audit results
 audit_results = [
     ("rows", len(df)),
     ("exact_duplicate_rows", df.duplicated().sum()),
@@ -82,7 +97,7 @@ audit_results = [
     ("missing_tenure_months", missing_tenure),
     ("missing_monthly_charges_inr", missing_charges),
     ("missing_support_calls_30d", missing_support),
-    ("missing_plan_id", missing_plan),
+    ("missing_plan_id", missing_plan_count),
     ("contract_distinct_raw", df["contract"].nunique()),
     ("city_distinct_raw", df["city"].nunique()),
     (
@@ -95,28 +110,26 @@ audit_results = [
     ("unknown_plan_id", unknown_plans)
 ]
 
-# Create audit report
 audit_report = pd.DataFrame(
     audit_results,
     columns=["check", "value"]
 )
 
-# Save report
 audit_report.to_csv(
     "outputs/audit_report.csv",
     index=False
 )
 
+print("\nAudit report:")
 print(audit_report)
-print("\nAudit report created successfully!")
 
-# STEP 2: Start text cleaning
 
-# Create a copy of the original dataframe
+# ============================================================
+# STEP 2: TEXT CLEANING
+# ============================================================
+
 clean_df = df.copy()
 
-# Remove leading and trailing spaces
-# Replace multiple spaces with a single space
 for column in clean_df.columns:
     clean_df[column] = (
         clean_df[column]
@@ -125,8 +138,6 @@ for column in clean_df.columns:
         .str.replace(r"\s+", " ", regex=True)
     )
 
-# Convert empty strings and placeholder values into missing values
-# Empty cancellation_reason is allowed
 for column in clean_df.columns:
     if column != "cancellation_reason":
         clean_df[column] = clean_df[column].replace(
@@ -135,72 +146,53 @@ for column in clean_df.columns:
         )
 
 print("\nText cleaning completed!")
-print(clean_df.head())
 
-# STEP 3: Standardize text columns
 
-# Convert "nan" text back to missing values if present
-clean_df = clean_df.replace("nan", pd.NA)
+# ============================================================
+# STEP 3: STANDARDIZE TEXT COLUMNS
+# ============================================================
 
-# Clean customer names
-clean_df["name"] = (
-    clean_df["name"]
-    .str.title()
-)
+clean_df["name"] = clean_df["name"].str.title()
 
-# Clean phone numbers
 clean_df["phone"] = (
     clean_df["phone"]
     .str.replace(r"\D", "", regex=True)
     .str[-10:]
 )
 
-# Standardize contract values
 clean_df["contract"] = (
     clean_df["contract"]
     .str.lower()
     .str.replace(r"\s+", "-", regex=True)
 )
 
-# Fix known contract spelling variation
 clean_df["contract"] = clean_df["contract"].replace(
     "mnth-to-month",
     "month-to-month"
 )
 
-# Clean city names
-clean_df["city"] = (
-    clean_df["city"]
-    .str.title()
-)
+clean_df["city"] = clean_df["city"].str.title()
 
-print("\nText standardization completed!")
-print(clean_df[
-    ["name", "phone", "contract", "city"]
-].head(10))
+print("Text standardization completed!")
 
-# STEP 4: Remove duplicate records
 
-# Count rows before removing duplicates
+# ============================================================
+# STEP 4: REMOVE DUPLICATES
+# ============================================================
+
 rows_before = len(clean_df)
 
-# Remove completely identical rows
 clean_df = clean_df.drop_duplicates()
 
-# Count exact duplicate rows removed
 exact_duplicates_removed = rows_before - len(clean_df)
 
-# Convert last_updated into datetime format
 clean_df["last_updated"] = pd.to_datetime(
     clean_df["last_updated"],
     errors="coerce"
 )
 
-# Count rows before removing subscriber ID duplicates
 rows_before_key = len(clean_df)
 
-# Sort records by last_updated
-# Latest record will come last
 clean_df = clean_df.sort_values(
     by="last_updated",
     ascending=True,
@@ -208,53 +200,45 @@ clean_df = clean_df.sort_values(
     kind="mergesort"
 )
 
-# Keep only the latest record for each subscriber
 clean_df = clean_df.drop_duplicates(
     subset=["subscriber_id"],
     keep="last"
 )
 
-# Count subscriber ID duplicates removed
 key_duplicates_removed = rows_before_key - len(clean_df)
 
-print("\nDuplicate removal completed!")
 print("Exact duplicates removed:", exact_duplicates_removed)
 print("Subscriber ID duplicates removed:", key_duplicates_removed)
-print("Remaining rows:", len(clean_df))
 
-# STEP 5: Reject Missing and Unknown Plan IDs
 
-# Read valid plan IDs
+# ============================================================
+# STEP 5: REJECT MISSING AND UNKNOWN PLAN IDs
+# ============================================================
+
 plans_df = pd.read_csv(
     "data/plans.csv",
     dtype=str,
     keep_default_na=False
 )
 
-valid_plan_ids = set(
-    plans_df["plan_id"].str.strip()
-)
+valid_plan_ids = set(plans_df["plan_id"].str.strip())
 
-# Identify missing Plan IDs
 plan_values = clean_df["plan_id"].astype(str).str.strip()
 
 missing_plan = (
-    clean_df["plan_id"].isna() |
-    plan_values.isin(["", "NA", "null", "None"])
+    clean_df["plan_id"].isna()
+    | plan_values.isin(["", "NA", "null", "None"])
 )
 
-# Identify unknown Plan IDs
 unknown_plan = (
-    ~missing_plan &
-    ~plan_values.isin(valid_plan_ids)
+    ~missing_plan
+    & ~plan_values.isin(valid_plan_ids)
 )
 
-# Save rejected subscribers BEFORE filtering
 rejected_subscribers_df = clean_df.loc[
     missing_plan | unknown_plan
 ].copy()
 
-# Assign rejection reasons
 rejected_subscribers_df["reason"] = "unknown_plan_id"
 
 rejected_subscribers_df.loc[
@@ -262,17 +246,18 @@ rejected_subscribers_df.loc[
     "reason"
 ] = "missing_plan_id"
 
-# Remove rejected subscribers only once
 clean_df = clean_df.loc[
     ~(missing_plan | unknown_plan)
 ].copy()
 
-print("Plan ID validation completed!")
-print("Missing Plan IDs:", missing_plan.sum())
-print("Unknown Plan IDs:", unknown_plan.sum())
+print("Missing plan IDs:", missing_plan.sum())
+print("Unknown plan IDs:", unknown_plan.sum())
 print("Rejected subscribers:", len(rejected_subscribers_df))
-print("Remaining subscribers:", len(clean_df))
-# STEP 6: Convert numeric columns
+
+
+# ============================================================
+# STEP 6: NUMERIC CONVERSION
+# ============================================================
 
 numeric_columns = [
     "tenure_months",
@@ -286,14 +271,12 @@ for col in numeric_columns:
         errors="coerce"
     )
 
-# Invalid tenure values become missing
 clean_df.loc[
-    (clean_df["tenure_months"] < 1) |
-    (clean_df["tenure_months"] > 72),
+    (clean_df["tenure_months"] < 1)
+    | (clean_df["tenure_months"] > 72),
     "tenure_months"
 ] = pd.NA
 
-# Invalid monthly charges become missing
 clean_df.loc[
     clean_df["monthly_charges_inr"] <= 0,
     "monthly_charges_inr"
@@ -301,80 +284,200 @@ clean_df.loc[
 
 print("Numeric conversion completed!")
 
-# STEP 7: Imputation
 
-# Identify missing values before filling
-clean_df["tenure_months_imputed"] = clean_df["tenure_months"].isna()
+# ============================================================
+# STEP 7: IMPUTATION EXPERIMENT
+# ============================================================
 
-clean_df["monthly_charges_inr_imputed"] = clean_df[
+# Experiment uses valid original charges before normal imputation.
+# Sort by subscriber_id for reproducibility.
+
+experiment_df = clean_df.copy()
+
+experiment_df["monthly_charges_inr"] = pd.to_numeric(
+    experiment_df["monthly_charges_inr"],
+    errors="coerce"
+)
+
+experiment_df = experiment_df.loc[
+    experiment_df["monthly_charges_inr"] > 0
+].copy()
+
+experiment_df = experiment_df.sort_values(
+    "subscriber_id",
+    kind="mergesort"
+).reset_index(drop=True)
+
+if len(experiment_df) < 200:
+    raise ValueError(
+        "Not enough valid monthly charge records for the 200-row experiment."
+    )
+
+rng = random.Random(7)
+
+hidden_positions = rng.sample(
+    range(len(experiment_df)),
+    200
+)
+
+actual_values = experiment_df.loc[
+    hidden_positions,
     "monthly_charges_inr"
-].isna()
+]
 
-clean_df["support_calls_30d_imputed"] = clean_df[
-    "support_calls_30d"
-].isna()
+remaining_df = experiment_df.drop(
+    index=hidden_positions
+)
 
-# 1. Tenure - Overall median
+# Strategy 1: Global mean
+global_mean = remaining_df["monthly_charges_inr"].mean()
+
+global_mean_predictions = pd.Series(
+    global_mean,
+    index=hidden_positions
+)
+
+# Strategy 2: Global median
+global_median = remaining_df["monthly_charges_inr"].median()
+
+global_median_predictions = pd.Series(
+    global_median,
+    index=hidden_positions
+)
+
+# Strategy 3: Plan-wise median
+plan_medians = remaining_df.groupby("plan_id")[
+    "monthly_charges_inr"
+].median()
+
+plan_median_predictions = (
+    experiment_df.loc[hidden_positions, "plan_id"]
+    .map(plan_medians)
+    .fillna(global_median)
+)
+
+# Calculate MAE
+experiment_results = pd.DataFrame([
+    {
+        "strategy": "global_mean",
+        "mae_inr": (
+            actual_values - global_mean_predictions
+        ).abs().mean()
+    },
+    {
+        "strategy": "global_median",
+        "mae_inr": (
+            actual_values - global_median_predictions
+        ).abs().mean()
+    },
+    {
+        "strategy": "plan_median",
+        "mae_inr": (
+            actual_values - plan_median_predictions
+        ).abs().mean()
+    }
+])
+
+experiment_results.to_csv(
+    "outputs/imputation_experiment.csv",
+    index=False
+)
+
+print("\nImputation experiment:")
+print(experiment_results)
+
+
+# ============================================================
+# STEP 8: NORMAL IMPUTATION
+# ============================================================
+
+clean_df["tenure_months_imputed"] = (
+    clean_df["tenure_months"].isna()
+)
+
+clean_df["monthly_charges_inr_imputed"] = (
+    clean_df["monthly_charges_inr"].isna()
+)
+
+clean_df["support_calls_30d_imputed"] = (
+    clean_df["support_calls_30d"].isna()
+)
+
+# Tenure: overall median
 tenure_median = clean_df["tenure_months"].median()
 
-clean_df["tenure_months"] = clean_df[
-    "tenure_months"
-].fillna(tenure_median)
+clean_df["tenure_months"] = (
+    clean_df["tenure_months"].fillna(tenure_median)
+)
 
-# 2. Monthly charges - Median based on plan_id
-plan_median = clean_df.groupby("plan_id")[
+# Monthly charges: plan median, with global median fallback
+global_charges_median = clean_df["monthly_charges_inr"].median()
+
+plan_medians = clean_df.groupby("plan_id")[
     "monthly_charges_inr"
 ].transform("median")
 
-clean_df["monthly_charges_inr"] = clean_df[
-    "monthly_charges_inr"
-].fillna(plan_median)
+plan_medians = plan_medians.fillna(global_charges_median)
 
-# 3. Support calls - Overall median
+clean_df["monthly_charges_inr"] = (
+    clean_df["monthly_charges_inr"].fillna(plan_medians)
+)
+
+# Support calls: overall median
 support_median = clean_df["support_calls_30d"].median()
 
-clean_df["support_calls_30d"] = clean_df[
-    "support_calls_30d"
-].fillna(support_median)
+clean_df["support_calls_30d"] = (
+    clean_df["support_calls_30d"].fillna(support_median)
+)
 
 print("Imputation completed!")
 
-print("Tenure imputed:",
-      clean_df["tenure_months_imputed"].sum())
+print(
+    "Tenure imputed:",
+    clean_df["tenure_months_imputed"].sum()
+)
 
-print("Monthly charges imputed:",
-      clean_df["monthly_charges_inr_imputed"].sum())
+print(
+    "Charges imputed:",
+    clean_df["monthly_charges_inr_imputed"].sum()
+)
 
-print("Support calls imputed:",
-      clean_df["support_calls_30d_imputed"].sum())
+print(
+    "Support calls imputed:",
+    clean_df["support_calls_30d_imputed"].sum()
+)
 
-# STEP 8: Signup Date Cleaning
+
+# ============================================================
+# STEP 9: SIGNUP DATE CLEANING
+# ============================================================
 
 clean_df["signup_date"] = pd.to_datetime(
     clean_df["signup_date"],
     errors="coerce"
 )
 
-clean_df["signup_date_invalid"] = clean_df[
-    "signup_date"
-].isna()
+clean_df["signup_date_invalid"] = (
+    clean_df["signup_date"].isna()
+)
 
-clean_df["signup_date"] = clean_df[
-    "signup_date"
-].dt.strftime("%Y-%m-%d")
+clean_df["signup_date"] = (
+    clean_df["signup_date"].dt.strftime("%Y-%m-%d")
+)
 
-clean_df["signup_date"] = clean_df[
-    "signup_date"
-].fillna("")
-
-print("Signup date cleaning completed!")
+clean_df["signup_date"] = (
+    clean_df["signup_date"].fillna("")
+)
 
 print(
     "Invalid signup dates:",
     clean_df["signup_date_invalid"].sum()
 )
 
-# STEP 9: Billing Mismatch Detection
+
+# ============================================================
+# STEP 10: BILLING MISMATCH DETECTION
+# ============================================================
 
 total_billed = pd.to_numeric(
     clean_df["total_billed_inr"],
@@ -382,31 +485,26 @@ total_billed = pd.to_numeric(
 )
 
 expected_billing = (
-    clean_df["tenure_months"] *
-    clean_df["monthly_charges_inr"]
+    clean_df["tenure_months"]
+    * clean_df["monthly_charges_inr"]
 )
 
 clean_df["billing_mismatch"] = (
-    total_billed.ne(expected_billing) &
-    ~clean_df["tenure_months_imputed"] &
-    ~clean_df["monthly_charges_inr_imputed"]
+    total_billed.ne(expected_billing)
+    & ~clean_df["tenure_months_imputed"]
+    & ~clean_df["monthly_charges_inr_imputed"]
 )
 
-print("Billing mismatch detection completed!")
-
 print(
-    "Billing mismatches flagged:",
+    "Billing mismatches:",
     clean_df["billing_mismatch"].sum()
 )
 
-# STEP 10: Save Final Cleaned Subscribers
 
-import os
+# ============================================================
+# STEP 11: SAVE CLEANED SUBSCRIBERS
+# ============================================================
 
-# Create output folder
-os.makedirs("data/clean", exist_ok=True)
-
-# Select required columns in the correct order
 final_columns = [
     "subscriber_id",
     "name",
@@ -431,7 +529,11 @@ final_columns = [
 
 final_df = clean_df[final_columns].copy()
 
-# Convert integer columns
+final_df = final_df.sort_values(
+    "subscriber_id",
+    kind="mergesort"
+).reset_index(drop=True)
+
 integer_columns = [
     "tenure_months",
     "support_calls_30d",
@@ -442,75 +544,57 @@ integer_columns = [
 for col in integer_columns:
     final_df[col] = final_df[col].astype(int)
 
-# Save CSV
 final_df.to_csv(
     "data/clean/subscribers.csv",
     index=False
 )
 
-print("Final cleaned subscribers CSV saved!")
+print("\nCleaned subscribers saved!")
 print("Rows:", len(final_df))
 print("Columns:", len(final_df.columns))
-print(final_df.head())
 
-# STEP 11: Final CSV Verification
 
-# Read the saved CSV file
+# ============================================================
+# STEP 12: VERIFY CLEANED SUBSCRIBERS
+# ============================================================
+
 check_df = pd.read_csv(
     "data/clean/subscribers.csv",
     keep_default_na=False
 )
 
-print("FINAL CSV VERIFICATION")
-print("----------------------")
+print("\nFINAL SUBSCRIBER VERIFICATION")
 
-# Check rows and columns
 print("Total rows:", len(check_df))
 print("Total columns:", len(check_df.columns))
 
-# Check duplicate subscriber IDs
 print(
     "Duplicate subscriber IDs:",
     check_df["subscriber_id"].duplicated().sum()
 )
 
-
-# Convert phone column into string
-check_df["phone"] = check_df["phone"].astype(str)
-
-# Check phone number length
 print(
     "Invalid phone numbers:",
-    (check_df["phone"].str.len() != 10).sum()
+    (check_df["phone"].astype(str).str.len() != 10).sum()
 )
 
-# Check contract values
-print(
-    "Contract values:",
-    check_df["contract"].unique()
-)
+print("Contract values:", check_df["contract"].unique())
 
-# Check churn count
 print(
-    "Total churned customers:",
+    "Churned customers:",
     pd.to_numeric(check_df["churned"]).sum()
 )
 
-# Check autopay count
 print(
-    "Autopay Yes count:",
+    "Autopay Yes:",
     (check_df["autopay"].str.lower() == "yes").sum()
 )
 
-print("----------------------")
-print("Verification completed!")
 
-# STEP 12: Tickets Data Cleaning
+# ============================================================
+# STEP 13: TICKETS DATA CLEANING
+# ============================================================
 
-from mock_api import MockTicketAPI
-from part_a_ingest import fetch_all
-
-# 1. Fetch tickets from Mock API
 api = MockTicketAPI()
 
 result = fetch_all(
@@ -519,25 +603,21 @@ result = fetch_all(
     sleep=lambda seconds: None
 )
 
-# Support both 2-value and 3-value return formats
 if len(result) == 3:
     ticket_rows, ticket_stats, raw_rows_fetched = result
 else:
     ticket_rows, ticket_stats = result
     raw_rows_fetched = len(ticket_rows)
 
-# 2. Convert tickets into DataFrame
 tickets_df = pd.DataFrame(ticket_rows)
 
 print("Tickets fetched:", len(tickets_df))
 
-# 3. Remove duplicate ticket IDs
 tickets_df = tickets_df.drop_duplicates(
     subset=["ticket_id"],
     keep="first"
 )
 
-# 4. Identify tickets with unknown subscribers
 valid_subscriber_ids = set(
     final_df["subscriber_id"].astype(str)
 )
@@ -548,44 +628,39 @@ orphan_mask = ~tickets_df["subscriber_id"].astype(str).isin(
 
 rejected_tickets_df = tickets_df[orphan_mask].copy()
 
-# 5. Keep only valid subscriber tickets
 clean_tickets_df = tickets_df[~orphan_mask].copy()
 
-# 6. Parse created_at
 clean_tickets_df["created_at"] = pd.to_datetime(
     clean_tickets_df["created_at"],
     errors="coerce"
 )
 
-# 7. Keep open ticket resolution_hours empty
 clean_tickets_df["resolution_hours"] = (
     clean_tickets_df["resolution_hours"].replace("", pd.NA)
 )
 
-# 8. Sort by ticket_id
 clean_tickets_df = clean_tickets_df.sort_values(
     "ticket_id"
 ).reset_index(drop=True)
 
-# 9. Save clean tickets
 clean_tickets_df.to_csv(
     "data/clean/tickets.csv",
     index=False
 )
 
-print("Tickets cleaning completed!")
 print("Clean tickets:", len(clean_tickets_df))
 print("Rejected tickets:", len(rejected_tickets_df))
 
-# 10. Check open tickets
 print(
     "Open tickets:",
     clean_tickets_df["resolution_hours"].isna().sum()
 )
 
-# STEP 13: Monthly Usage Data Cleaning
 
-# 1. Read raw monthly usage data
+# ============================================================
+# STEP 14: MONTHLY USAGE CLEANING
+# ============================================================
+
 usage_df = pd.read_csv(
     "data/monthly_usage.csv",
     dtype=str,
@@ -594,64 +669,52 @@ usage_df = pd.read_csv(
 
 print("Raw usage rows:", len(usage_df))
 
-# 2. Get valid subscriber IDs
 valid_subscriber_ids = set(
     final_df["subscriber_id"].astype(str)
 )
 
-# 3. Identify orphan usage records
 usage_orphan_mask = ~usage_df["subscriber_id"].astype(str).isin(
     valid_subscriber_ids
 )
 
 rejected_usage_df = usage_df[usage_orphan_mask].copy()
 
-# 4. Keep valid usage records
 clean_usage_df = usage_df[~usage_orphan_mask].copy()
 
-# 5. Convert data_gb into numeric
 clean_usage_df["data_gb"] = pd.to_numeric(
     clean_usage_df["data_gb"],
     errors="coerce"
 )
 
-# 6. Sort records
 clean_usage_df = clean_usage_df.sort_values(
     ["subscriber_id", "month"]
 ).reset_index(drop=True)
 
-# 7. Save cleaned monthly usage
 clean_usage_df.to_csv(
     "data/clean/monthly_usage.csv",
     index=False
 )
 
-print("Monthly usage cleaning completed!")
 print("Clean usage rows:", len(clean_usage_df))
 print("Rejected usage rows:", len(rejected_usage_df))
 
 
-# STEP 14: Combine All Rejected Records
+# ============================================================
+# STEP 15: COMBINE REJECTED RECORDS
+# ============================================================
 
-import os
-
-os.makedirs("outputs", exist_ok=True)
-
-# 1. Rejected subscriber records
 subscriber_rejected = pd.DataFrame({
     "entity": ["subscriber"] * len(rejected_subscribers_df),
     "record_id": rejected_subscribers_df["subscriber_id"].astype(str),
     "reason": rejected_subscribers_df["reason"]
 })
 
-# 2. Rejected ticket records
 ticket_rejected = pd.DataFrame({
     "entity": ["ticket"] * len(rejected_tickets_df),
     "record_id": rejected_tickets_df["ticket_id"].astype(str),
     "reason": ["orphan_subscriber"] * len(rejected_tickets_df)
 })
 
-# 3. Rejected usage records
 usage_rejected = pd.DataFrame({
     "entity": ["monthly_usage"] * len(rejected_usage_df),
     "record_id": (
@@ -661,67 +724,81 @@ usage_rejected = pd.DataFrame({
     ),
     "reason": ["orphan_subscriber"] * len(rejected_usage_df)
 })
-print("Rejected subscribers:", len(rejected_subscribers_df))
-print("Rejected tickets:", len(rejected_tickets_df))
-print("Rejected usage:", len(rejected_usage_df))
 
-print("Subscriber rejected details:")
-print(rejected_subscribers_df[["subscriber_id", "reason"]])
-# 4. Combine all records
 rejected_rows = pd.concat(
-    [subscriber_rejected, ticket_rejected, usage_rejected],
+    [
+        subscriber_rejected,
+        ticket_rejected,
+        usage_rejected
+    ],
     ignore_index=True
 )
 
-# 5. Save file
 rejected_rows.to_csv(
     "outputs/rejected_rows.csv",
     index=False
 )
 
-print("Rejected records file created!")
 print("Total rejected records:", len(rejected_rows))
 print(rejected_rows["entity"].value_counts())
-# STEP 15: Final Validation Report
 
-validation_data = {
-    "check": [
-        "clean_subscribers",
-        "unique_subscriber_ids",
-        "valid_phone_numbers",
-        "clean_tickets",
-        "open_tickets",
-        "clean_monthly_usage",
-        "rejected_records"
-    ],
-    "value": [
-        len(final_df),
-        final_df["subscriber_id"].nunique(),
-        final_df["phone"].astype(str).str.len().eq(10).sum(),
-        len(clean_tickets_df),
-        clean_tickets_df["resolution_hours"].isna().sum(),
-        len(clean_usage_df),
-        len(rejected_rows)
-    ]
-}
 
-validation_df = pd.DataFrame(validation_data)
+# ============================================================
+# STEP 16: SHA-256 REPRODUCIBILITY CHECK
+# ============================================================
 
-validation_df.to_csv(
-    "outputs/validation_report.csv",
-    index=False
-)
+files_to_hash = [
+    "data/clean/subscribers.csv",
+    "data/clean/tickets.csv",
+    "data/clean/monthly_usage.csv",
+    "outputs/rejected_rows.csv",
+    "outputs/imputation_experiment.csv"
+]
 
-print("Validation report created!")
-print(validation_df)
-# STEP 16: Create Clean Log
 
-import json
+def calculate_output_hash(file_paths):
+    hasher = hashlib.sha256()
+
+    for file_path in file_paths:
+        with open(file_path, "rb") as file:
+            hasher.update(file_path.encode("utf-8"))
+            hasher.update(file.read())
+
+    return hasher.hexdigest()
+
+
+current_hash = calculate_output_hash(files_to_hash)
+
+clean_log_path = "outputs/clean_log.json"
+
+previous_hash = None
+
+if os.path.exists(clean_log_path):
+    try:
+        with open(clean_log_path, "r") as file:
+            previous_log = json.load(file)
+
+        previous_hash = previous_log.get("sha256_run1")
+
+    except (json.JSONDecodeError, OSError):
+        previous_hash = None
+
+if previous_hash:
+    sha256_run1 = previous_hash
+    sha256_run2 = current_hash
+else:
+    sha256_run1 = current_hash
+    sha256_run2 = ""
+
+
+# ============================================================
+# STEP 17: CREATE CLEAN LOG
+# ============================================================
 
 clean_log = {
-    "exact_duplicates_dropped": 30,
-    "stale_key_duplicates_dropped": 20,
-    "rejected_subscribers": len(rejected_subscribers_df),
+    "exact_duplicates_dropped": int(exact_duplicates_removed),
+    "stale_key_duplicates_dropped": int(key_duplicates_removed),
+    "rejected_subscribers": int(len(rejected_subscribers_df)),
 
     "imputed_tenure_months": int(
         final_df["tenure_months_imputed"].sum()
@@ -743,15 +820,23 @@ clean_log = {
         final_df["signup_date_invalid"].sum()
     ),
 
-    "subscribers_out": len(final_df),
-    "tickets_out": len(clean_tickets_df),
-    "usage_rows_out": len(clean_usage_df),
-    "rejected_tickets": len(rejected_tickets_df),
-    "rejected_usage_rows": len(rejected_usage_df)
+    "subscribers_out": int(len(final_df)),
+    "tickets_out": int(len(clean_tickets_df)),
+    "usage_rows_out": int(len(clean_usage_df)),
+
+    "rejected_tickets": int(len(rejected_tickets_df)),
+    "rejected_usage_rows": int(len(rejected_usage_df)),
+
+    "sha256_run1": sha256_run1,
+    "sha256_run2": sha256_run2
 }
 
-with open("outputs/clean_log.json", "w") as file:
+with open(clean_log_path, "w") as file:
     json.dump(clean_log, file, indent=4)
 
-print("Clean log created successfully!")
-print(clean_log)
+print("\nClean log created!")
+print(json.dumps(clean_log, indent=4))
+
+print("\nPart A cleaning completed successfully.")
+print("Run the script one more time to populate sha256_run2.")
+print("Then run schema_check.py to regenerate validation_report.csv.")
