@@ -19,3 +19,6 @@ __pycache__/
 .DS_Store
 Thumbs.db
 outputs_backup/
+
+# Generated SQLite database (rebuild with build_db.py)
+data/care.db
