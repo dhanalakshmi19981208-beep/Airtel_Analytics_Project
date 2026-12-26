@@ -757,38 +757,54 @@ files_to_hash = [
 
 
 def calculate_output_hash(file_paths):
+    """Create one deterministic SHA-256 digest for all cleaning outputs."""
     hasher = hashlib.sha256()
 
-    for file_path in file_paths:
+    for file_path in sorted(file_paths):
+        if not os.path.isfile(file_path):
+            raise FileNotFoundError(
+                f"Required cleaning output is missing: {file_path}"
+            )
+
+        file_hasher = hashlib.sha256()
+
         with open(file_path, "rb") as file:
-            hasher.update(file_path.encode("utf-8"))
-            hasher.update(file.read())
+            for chunk in iter(lambda: file.read(1024 * 1024), b""):
+                file_hasher.update(chunk)
+
+        # Include the path and file digest so file boundaries are unambiguous.
+        hasher.update(file_path.encode("utf-8"))
+        hasher.update(b"\\0")
+        hasher.update(file_hasher.hexdigest().encode("ascii"))
+        hasher.update(b"\\n")
 
     return hasher.hexdigest()
 
 
 current_hash = calculate_output_hash(files_to_hash)
-
 clean_log_path = "outputs/clean_log.json"
 
-previous_hash = None
+previous_log = {}
 
 if os.path.exists(clean_log_path):
     try:
-        with open(clean_log_path, "r") as file:
+        with open(clean_log_path, "r", encoding="utf-8") as file:
             previous_log = json.load(file)
-
-        previous_hash = previous_log.get("sha256_run1")
-
     except (json.JSONDecodeError, OSError):
-        previous_hash = None
+        previous_log = {}
+
+previous_hash = previous_log.get("sha256_run1")
 
 if previous_hash:
+    # Keep the first run fixed and compare every later complete run against it.
     sha256_run1 = previous_hash
     sha256_run2 = current_hash
+    sha256_match = (sha256_run1 == sha256_run2)
 else:
+    # First execution establishes the baseline. Run this script again to compare.
     sha256_run1 = current_hash
     sha256_run2 = ""
+    sha256_match = None
 
 
 # ============================================================
@@ -828,15 +844,22 @@ clean_log = {
     "rejected_usage_rows": int(len(rejected_usage_df)),
 
     "sha256_run1": sha256_run1,
-    "sha256_run2": sha256_run2
+    "sha256_run2": sha256_run2,
+    "sha256_match": sha256_match
 }
 
-with open(clean_log_path, "w") as file:
+with open(clean_log_path, "w", encoding="utf-8") as file:
     json.dump(clean_log, file, indent=4)
 
 print("\nClean log created!")
 print(json.dumps(clean_log, indent=4))
 
+if sha256_match is None:
+    print("\nSHA-256 baseline saved. Run part_a_clean.py once more to verify reproducibility.")
+elif sha256_match:
+    print("\nSHA-256 verification PASSED: both complete cleaning runs match.")
+else:
+    print("\nSHA-256 verification FAILED: the two cleaning runs produced different outputs.")
+
 print("\nPart A cleaning completed successfully.")
-print("Run the script one more time to populate sha256_run2.")
 print("Then run schema_check.py to regenerate validation_report.csv.")
