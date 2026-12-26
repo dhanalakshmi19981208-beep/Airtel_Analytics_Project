@@ -748,6 +748,7 @@ print(rejected_rows["entity"].value_counts())
 # ============================================================
 
 files_to_hash = [
+    "outputs/audit_report.csv",
     "data/clean/subscribers.csv",
     "data/clean/tickets.csv",
     "data/clean/monthly_usage.csv",
@@ -774,9 +775,9 @@ def calculate_output_hash(file_paths):
 
         # Include the path and file digest so file boundaries are unambiguous.
         hasher.update(file_path.encode("utf-8"))
-        hasher.update(b"\\0")
+        hasher.update(b"\0")
         hasher.update(file_hasher.hexdigest().encode("ascii"))
-        hasher.update(b"\\n")
+        hasher.update(b"\n")
 
     return hasher.hexdigest()
 
@@ -793,7 +794,11 @@ if os.path.exists(clean_log_path):
     except (json.JSONDecodeError, OSError):
         previous_log = {}
 
-previous_hash = (\n    previous_log.get("sha256_run1")\n    if previous_log.get("sha256_algorithm") == "multi_file_v1"\n    else None\n)
+previous_hash = (
+    previous_log.get("sha256_run1")
+    if previous_log.get("sha256_algorithm") == "multi_file_v1"
+    else None
+)
 
 if previous_hash:
     # Keep the first run fixed and compare every later complete run against it.
@@ -843,7 +848,8 @@ clean_log = {
     "rejected_tickets": int(len(rejected_tickets_df)),
     "rejected_usage_rows": int(len(rejected_usage_df)),
 
-    "sha256_algorithm": "multi_file_v1",\n    "sha256_run1": sha256_run1,
+    "sha256_algorithm": "multi_file_v1",
+    "sha256_run1": sha256_run1,
     "sha256_run2": sha256_run2,
     "sha256_match": sha256_match
 }
