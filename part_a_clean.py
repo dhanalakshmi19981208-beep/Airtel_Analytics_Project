@@ -796,7 +796,7 @@ if os.path.exists(clean_log_path):
 
 previous_hash = (
     previous_log.get("sha256_run1")
-    if previous_log.get("sha256_algorithm") == "multi_file_v1"
+    if previous_log.get("sha256_algorithm") == "multi_file_v2"
     else None
 )
 
@@ -848,7 +848,7 @@ clean_log = {
     "rejected_tickets": int(len(rejected_tickets_df)),
     "rejected_usage_rows": int(len(rejected_usage_df)),
 
-    "sha256_algorithm": "multi_file_v1",
+    "sha256_algorithm": "multi_file_v2",
     "sha256_run1": sha256_run1,
     "sha256_run2": sha256_run2,
     "sha256_match": sha256_match
